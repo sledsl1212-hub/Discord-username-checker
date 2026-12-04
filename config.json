@@ -1,1 +1,7 @@
 
+{
+  "webhook_url": "https://discord.com/api/webhooks/1578399516506325123/O00la0kwXOB1rW2l3Mg_d1Kq6b5Sdn5rUu1WSGK62pWABdkC7Q7cCmRDOoxE2F4eEuaK",
+  "threads": 5,
+  "timeout": 5,
+  "retry_limit": 3
+}
