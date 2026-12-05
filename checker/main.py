@@ -1,6 +1,5 @@
-
 #!/usr/bin/env python3
-"""Discord Username Availability Checker (`main.py`)."""
+"""Username Availability Checker (`main.py`)."""
 
 from __future__ import annotations
 
@@ -30,8 +29,9 @@ colorama_init(autoreset=True)
 CONFIG_FILE = Path("config.json")
 PROXY_FILE = Path("proxy.txt")
 LIST_FILE = Path("list.txt")
+HITS_FILE = Path("hits.txt")
 
-DEFAULT_CHECK_URL = "https://example.invalid/api/v1/usernames/check"
+DEFAULT_CHECK_URL = "http://127.0.0.1:8765/api/v1/usernames/check"
 CHARSET_ALL = string.ascii_lowercase + string.digits + "_."
 CHARSET_LETTERS = string.ascii_lowercase
 USERNAME_RE = re.compile(r"^[a-z0-9_.]{2,32}$")
@@ -94,6 +94,17 @@ class Logger:
     def raw(self, text: str, color: str = "") -> None:
         with self._lock:
             print(f"{color}{text}{C_RST}", flush=True)
+
+
+class HitSaver:
+    def __init__(self, path: Path = HITS_FILE) -> None:
+        self._path = path
+        self._lock = threading.Lock()
+
+    def save(self, username: str) -> None:
+        with self._lock:
+            with self._path.open("a", encoding="utf-8") as f:
+                f.write(f"{username}\n")
 
 
 @dataclass(slots=True)
@@ -295,7 +306,9 @@ class ProxyManager:
                 proxy.dead = True
                 proxy.cooldown_until = float("inf")
             else:
-                proxy.cooldown_until = max(proxy.cooldown_until, now + min(cd * (1.5 ** (proxy.failures - 1)), cd * 4))
+                proxy.cooldown_until = max(
+                    proxy.cooldown_until, now + min(cd * (1.5 ** (proxy.failures - 1)), cd * 4)
+                )
 
     def counts(self) -> tuple[int, int, int]:
         now = time.monotonic()
@@ -426,11 +439,15 @@ class UsernameChecker:
             if proxy:
                 tried.add(proxy.label)
 
+            # Skip external HTTP proxy routing for loopback/local test URLs
+            is_local = self._config.check_url.startswith(("http://127.0.0.1", "http://localhost"))
+            active_proxies = None if is_local else (proxy.proxies if proxy else None)
+
             try:
                 resp = sess.get(
                     self._config.check_url,
                     params={"username": username},
-                    proxies=proxy.proxies if proxy else None,
+                    proxies=active_proxies,
                     timeout=self._config.timeout,
                 )
                 if resp.status_code == 429:
@@ -502,7 +519,7 @@ class WebhookNotifier:
             "content": f"Available username found: **`{username}`**",
             "embeds": [
                 {
-                    "title": "Discord Username Available",
+                    "title": "Username Available",
                     "color": 0x57F287,
                     "fields": [
                         {"name": "Username", "value": f"`{username}`", "inline": True},
@@ -578,6 +595,7 @@ class App:
         gen: UsernameGenerator,
         checker: UsernameChecker,
         notifier: WebhookNotifier,
+        hits: HitSaver,
         logger: Logger,
     ) -> None:
         self._config = config
@@ -585,13 +603,14 @@ class App:
         self._gen = gen
         self._checker = checker
         self._notifier = notifier
+        self._hits = hits
         self._logger = logger
         self._stop = threading.Event()
 
     def show_menu(self) -> None:
         tot, rdy, bad = self._proxies.counts()
         self._logger.raw("\n" + "=" * 52, C_MENU)
-        self._logger.raw("      DISCORD USERNAME AVAILABILITY CHECKER", C_MENU)
+        self._logger.raw("        USERNAME AVAILABILITY CHECKER", C_MENU)
         self._logger.raw("=" * 52, C_MENU)
         self._logger.raw(f"Proxies: {tot} total | {rdy} ready | {bad} cooling/dead", C_INFO)
         self._logger.raw("1. Load usernames from list.txt", C_MENU)
@@ -642,6 +661,7 @@ class App:
 
                         stats.inc_result(res.status)
                         if res.status == Status.AVAILABLE:
+                            self._hits.save(res.username)
                             self._logger.avail(f"'{res.username}' is AVAILABLE ({res.proxy_label})")
                             self._notifier.send_available(res.username, mode, res.proxy_label, self._stop)
                         elif res.status == Status.TAKEN:
@@ -715,7 +735,8 @@ def main() -> int:
     gen = UsernameGenerator()
     checker = UsernameChecker(cfg, proxies)
     notifier = WebhookNotifier(cfg, proxies, logger)
-    App(cfg, proxies, gen, checker, notifier, logger).run()
+    hits = HitSaver(HITS_FILE)
+    App(cfg, proxies, gen, checker, notifier, hits, logger).run()
     return 0
 
 
